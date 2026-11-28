@@ -21,6 +21,7 @@ Packages
   askwithai push  [dir] --runtime owner/slug [--note "why"]   save the package in dir (default ./askwithai) as a new version
   askwithai check [dir] --runtime owner/slug                  run the release gates on the package without saving it
   askwithai package owner/slug [--version 3] [--out dir]      export a version as a decision package (the reverse of push)
+  askwithai skill add owner/slug [--dir .]                    install the runtime's SKILL.md and typed Code Mode MCP entry into .agents/skills/<slug>/
 
 Decisions
   askwithai decide owner/slug --input '{"...": ...}' [--version n] [--escalate] [--serving parity|shadow]
@@ -256,6 +257,50 @@ export async function run(argv: string[], env: Record<string, string | undefined
           writePackage(flags.out, r.files);
           out(`Wrote ${Object.keys(r.files).length} files to ${flags.out}.`);
         } else show(r, () => Object.keys(r.files));
+        return 0;
+      }
+      case "skill": {
+        if (sub !== "add" && sub !== "install" && sub !== "show") {
+          throw new CliUsageError("Use skill add <owner/slug> [--dir .] or skill show <owner/slug>.");
+        }
+        const runtime = requireRuntime(rest[0]);
+        const [owner, rawSlug] = runtime.split("/");
+        const slug = rawSlug!.replace(/@.*$/, "");
+        const ref = flags.version ? `${owner}/${slug}@v${flags.version}` : `${owner}/${slug}`;
+        const md = await client.skill(ref);
+        if (sub === "show") {
+          show({ runtime: `${owner}/${slug}`, skill: md }, () => [md.trimEnd()]);
+          return 0;
+        }
+        const rootDir = resolve(flags.dir ?? ".");
+        const skillDir = resolve(rootDir, ".agents", "skills", slug);
+        if (!skillDir.startsWith(rootDir + sep)) {
+          throw new Error(`Refusing to write skill outside "${flags.dir ?? "."}": "${slug}".`);
+        }
+        mkdirSync(skillDir, { recursive: true });
+        const skillPath = join(skillDir, "SKILL.md");
+        writeFileSync(skillPath, md.endsWith("\n") ? md : `${md}\n`);
+        const mcpPath = join(skillDir, "mcp.json");
+        const mcpUrl = `${client.baseUrl}/api/mcp/${encodeURIComponent(owner!)}/${encodeURIComponent(slug)}`;
+        const mcpServer = `askwithai-${slug}`;
+        const mcpConfig = {
+          mcpServers: {
+            [mcpServer]: {
+              type: "http",
+              url: mcpUrl,
+              headers: {
+                Authorization: "Bearer ${ASKWITHAI_API_KEY}",
+              },
+            },
+          },
+        };
+        writeFileSync(mcpPath, `${JSON.stringify(mcpConfig, null, 2)}\n`);
+        const relSkill = relative(rootDir, skillPath).split("\\").join("/");
+        const relMcp = relative(rootDir, mcpPath).split("\\").join("/");
+        show(
+          { runtime: `${owner}/${slug}`, skillPath: relSkill, mcpPath: relMcp, mcpServer, mcpUrl },
+          () => [`Installed ${owner}/${slug} skill to ${relSkill} and typed Code Mode MCP config (${mcpUrl}) to ${relMcp}.`],
+        );
         return 0;
       }
       case "replay": {
