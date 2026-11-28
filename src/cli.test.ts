@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -150,6 +150,63 @@ describe("versions and packages", () => {
     expect(calls[1]!.body).toMatchObject({ overrideReason: "gates were stale" });
     const pkg = await cli(fetchImpl, "package", "acme/refund");
     expect(pkg.out).toBe("runtime.yaml");
+  });
+
+  it("skill add installs SKILL.md and typed Code Mode MCP config into .agents/skills/<slug>/", async () => {
+    const skillText = [
+      "---",
+      "name: refund",
+      "description: Refund check. Call the acme/refund Decision Runtime instead of deciding yourself.",
+      "---",
+      "",
+      "# Refund",
+      "",
+      "## Boundary examples settled by the decision owner",
+      '- {"amount":640} -> refund=review (Large refund)',
+    ].join("\n");
+    const { fetchImpl, calls } = mockFetch({
+      "GET /v1/runtimes/acme/refund/skill.md": {
+        body: skillText,
+        headers: { "content-type": "text/markdown; charset=utf-8" },
+      },
+    });
+    const dir = mkdtempSync(join(tmpdir(), "askwithai-skill-"));
+    try {
+      const added = await cli(fetchImpl, "skill", "add", "acme/refund", "--dir", dir);
+      expect(added.code, added.out).toBe(0);
+      expect(calls[0]!.path).toBe("/v1/runtimes/acme/refund/skill.md");
+      expect(added.out).toContain(".agents/skills/refund/SKILL.md");
+      expect(added.out).toContain("https://x.test/api/mcp/acme/refund");
+      expect(added.out).toContain(".agents/skills/refund/mcp.json");
+
+      const skillFile = join(dir, ".agents", "skills", "refund", "SKILL.md");
+      const mcpFile = join(dir, ".agents", "skills", "refund", "mcp.json");
+      expect(existsSync(skillFile)).toBe(true);
+      expect(existsSync(mcpFile)).toBe(true);
+      expect(readFileSync(skillFile, "utf8")).toContain("Boundary examples settled by the decision owner");
+      const mcpJson = JSON.parse(readFileSync(mcpFile, "utf8")) as {
+        mcpServers: Record<string, { type: string; url: string; headers: Record<string, string> }>;
+      };
+      expect(mcpJson).toEqual({
+        mcpServers: {
+          "askwithai-refund": {
+            type: "http",
+            url: "https://x.test/api/mcp/acme/refund",
+            headers: {
+              Authorization: "Bearer ${ASKWITHAI_API_KEY}",
+            },
+          },
+        },
+      });
+      // Never write the literal API key to the repository's mcp.json.
+      expect(readFileSync(mcpFile, "utf8")).not.toContain("wai_test_");
+
+      const shown = await cli(fetchImpl, "skill", "show", "acme/refund");
+      expect(shown.code).toBe(0);
+      expect(shown.out).toContain("name: refund");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -318,7 +318,7 @@ export class AskWithAI {
     path: string,
     body?: unknown,
     headers: Record<string, string> = {},
-    opts: { signal?: AbortSignal; timeoutMs?: number } = {},
+    opts: { signal?: AbortSignal; timeoutMs?: number; responseType?: "json" | "text" } = {},
   ): Promise<T> {
     if (!path.startsWith("/") || path.startsWith("//")) {
       throw new Error(`AskWithAI API paths must start with a single "/". Got "${path}".`);
@@ -337,6 +337,17 @@ export class AskWithAI {
       ...(signal ? { signal } : {}),
     });
     const text = await res.text();
+    if (res.ok && opts.responseType === "text") {
+      if (text.trim().startsWith('"')) {
+        try {
+          const parsed = JSON.parse(text);
+          if (typeof parsed === "string") return parsed as unknown as T;
+        } catch {
+          // Fall through and return the raw text body.
+        }
+      }
+      return text as unknown as T;
+    }
     let data: unknown = {};
     try {
       data = text ? JSON.parse(text) : {};
@@ -542,6 +553,11 @@ export class AskWithAI {
   /** Export a version as a portable decision package: a map of file path to contents, the same shape `push` sends. */
   async exportPackage(runtime: string) {
     return this.request<{ files: Record<string, string> }>("GET", `/v1/runtimes/${runtimePath(runtime)}/package`);
+  }
+
+  /** Fetch a runtime's portable `SKILL.md` (including its owner-settled boundary examples). */
+  skill(runtime: string): Promise<string> {
+    return this.request<string>("GET", `/v1/runtimes/${runtimePath(runtime)}/skill.md`, undefined, {}, { responseType: "text" });
   }
 
   /** Look for improvements: propose a learned candidate version from cases settled by people or outcomes, replay it and check the release gates. */
