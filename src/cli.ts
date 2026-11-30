@@ -18,6 +18,7 @@ import { AskWithAI, AskWithAIError, type Decision, type ExpertReviewKind, type S
 const USAGE = `askwithai: call AskWithAI Decision Runtimes from a terminal or a script.
 
 Packages
+  askwithai clone owner/slug [--out dir] [--dir .]            clone a runtime package into ./askwithai/ and install its skill and MCP config
   askwithai push  [dir] --runtime owner/slug [--note "why"]   save the package in dir (default ./askwithai) as a new version
   askwithai check [dir] --runtime owner/slug                  run the release gates on the package without saving it
   askwithai package owner/slug [--version 3] [--out dir]      export a version as a decision package (the reverse of push)
@@ -112,6 +113,35 @@ function writePackage(dir: string, files: Record<string, string>): void {
     mkdirSync(dirname(full), { recursive: true });
     writeFileSync(full, contents);
   }
+}
+
+/** Write .agents/skills/<slug>/SKILL.md and .agents/skills/<slug>/mcp.json inside rootDir. */
+function writeSkillFiles(rootDir: string, owner: string, slug: string, baseUrl: string, md: string) {
+  const skillDir = resolve(rootDir, ".agents", "skills", slug);
+  if (!skillDir.startsWith(rootDir + sep)) {
+    throw new Error(`Refusing to write skill outside "${rootDir}": "${slug}".`);
+  }
+  mkdirSync(skillDir, { recursive: true });
+  const skillPath = join(skillDir, "SKILL.md");
+  writeFileSync(skillPath, md.endsWith("\n") ? md : `${md}\n`);
+  const mcpPath = join(skillDir, "mcp.json");
+  const mcpUrl = `${baseUrl}/api/mcp/${encodeURIComponent(owner)}/${encodeURIComponent(slug)}`;
+  const mcpServer = `askwithai-${slug}`;
+  const mcpConfig = {
+    mcpServers: {
+      [mcpServer]: {
+        type: "http",
+        url: mcpUrl,
+        headers: {
+          Authorization: "Bearer ${ASKWITHAI_API_KEY}",
+        },
+      },
+    },
+  };
+  writeFileSync(mcpPath, `${JSON.stringify(mcpConfig, null, 2)}\n`);
+  const relSkill = relative(rootDir, skillPath).split("\\").join("/");
+  const relMcp = relative(rootDir, mcpPath).split("\\").join("/");
+  return { skillPath: relSkill, mcpPath: relMcp, mcpServer, mcpUrl };
 }
 
 const BOOLEAN_FLAGS = new Set(["json", "escalate", "disagree", "fresh", "help"]);
@@ -220,11 +250,11 @@ export async function run(argv: string[], env: Record<string, string | undefined
     return 0;
   }
   const apiKey = env.ASKWITHAI_API_KEY?.trim();
-  if (!apiKey) {
+  if (!apiKey && command !== "clone" && command !== "skill") {
     out("Set ASKWITHAI_API_KEY to an AskWithAI API key (wai_...).");
     return 2;
   }
-  const client = new AskWithAI({ apiKey, baseUrl, fetch: fetchImpl });
+  const client = new AskWithAI({ apiKey: apiKey || "public", baseUrl, fetch: fetchImpl });
   const show = (result: unknown, lines: () => string[]) => {
     if (flags.json) out(JSON.stringify(result, null, 2));
     else for (const l of lines()) out(l);
@@ -259,6 +289,26 @@ export async function run(argv: string[], env: Record<string, string | undefined
         } else show(r, () => Object.keys(r.files));
         return 0;
       }
+      case "clone": {
+        const runtime = requireRuntime(sub);
+        const [owner, rawSlug] = runtime.split("/");
+        const slug = rawSlug!.replace(/@.*$/, "");
+        const ref = flags.version ? `${owner}/${slug}@v${flags.version}` : `${owner}/${slug}`;
+        const rootDir = resolve(flags.dir ?? ".");
+        const pkgDir = resolve(rootDir, flags.out ?? rest[0] ?? "askwithai");
+        if (pkgDir !== rootDir && !pkgDir.startsWith(rootDir + sep)) {
+          throw new Error(`Refusing to write package outside "${rootDir}": "${pkgDir}".`);
+        }
+        const [pkg, md] = await Promise.all([client.exportPackage(ref), client.skill(ref)]);
+        writePackage(pkgDir, pkg.files);
+        const installed = writeSkillFiles(rootDir, owner!, slug, client.baseUrl, md);
+        const relPkg = (relative(rootDir, pkgDir) || ".").split("\\").join("/");
+        show(
+          { runtime: `${owner}/${slug}`, dir: relPkg, files: Object.keys(pkg.files), ...installed },
+          () => [`Cloned ${owner}/${slug} (${Object.keys(pkg.files).length} files in ${relPkg}) and installed ${installed.skillPath} and ${installed.mcpPath}.`],
+        );
+        return 0;
+      }
       case "skill": {
         if (sub !== "add" && sub !== "install" && sub !== "show") {
           throw new CliUsageError("Use skill add <owner/slug> [--dir .] or skill show <owner/slug>.");
@@ -273,33 +323,10 @@ export async function run(argv: string[], env: Record<string, string | undefined
           return 0;
         }
         const rootDir = resolve(flags.dir ?? ".");
-        const skillDir = resolve(rootDir, ".agents", "skills", slug);
-        if (!skillDir.startsWith(rootDir + sep)) {
-          throw new Error(`Refusing to write skill outside "${flags.dir ?? "."}": "${slug}".`);
-        }
-        mkdirSync(skillDir, { recursive: true });
-        const skillPath = join(skillDir, "SKILL.md");
-        writeFileSync(skillPath, md.endsWith("\n") ? md : `${md}\n`);
-        const mcpPath = join(skillDir, "mcp.json");
-        const mcpUrl = `${client.baseUrl}/api/mcp/${encodeURIComponent(owner!)}/${encodeURIComponent(slug)}`;
-        const mcpServer = `askwithai-${slug}`;
-        const mcpConfig = {
-          mcpServers: {
-            [mcpServer]: {
-              type: "http",
-              url: mcpUrl,
-              headers: {
-                Authorization: "Bearer ${ASKWITHAI_API_KEY}",
-              },
-            },
-          },
-        };
-        writeFileSync(mcpPath, `${JSON.stringify(mcpConfig, null, 2)}\n`);
-        const relSkill = relative(rootDir, skillPath).split("\\").join("/");
-        const relMcp = relative(rootDir, mcpPath).split("\\").join("/");
+        const installed = writeSkillFiles(rootDir, owner!, slug, client.baseUrl, md);
         show(
-          { runtime: `${owner}/${slug}`, skillPath: relSkill, mcpPath: relMcp, mcpServer, mcpUrl },
-          () => [`Installed ${owner}/${slug} skill to ${relSkill} and typed Code Mode MCP config (${mcpUrl}) to ${relMcp}.`],
+          { runtime: `${owner}/${slug}`, ...installed },
+          () => [`Installed ${owner}/${slug} skill to ${installed.skillPath} and typed Code Mode MCP config (${installed.mcpUrl}) to ${installed.mcpPath}.`],
         );
         return 0;
       }
@@ -685,6 +712,10 @@ export async function run(argv: string[], env: Record<string, string | undefined
   } catch (e) {
     if (e instanceof CliUsageError) {
       out(e.message);
+      return 2;
+    }
+    if (!apiKey && e instanceof AskWithAIError && (e.status === 401 || e.status === 403)) {
+      out("Set ASKWITHAI_API_KEY to an AskWithAI API key (wai_...).");
       return 2;
     }
     out(e instanceof AskWithAIError ? `AskWithAI answered ${e.status} (${e.code}): ${e.message}` : `Error: ${(e as Error).message}`);

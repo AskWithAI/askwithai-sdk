@@ -208,6 +208,61 @@ describe("versions and packages", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("clone downloads the runtime package into ./askwithai/ and installs SKILL.md and mcp.json", async () => {
+    const skillText = [
+      "---",
+      "name: payment-refund",
+      "description: Payment Refund Check. Call the withai/payment-refund Decision Runtime instead of deciding yourself.",
+      "---",
+      "",
+      "# Payment Refund Check",
+    ].join("\n");
+    const { fetchImpl, calls } = mockFetch({
+      "GET /v1/runtimes/withai/payment-refund/package": {
+        body: {
+          files: {
+            "runtime.yaml": "apiVersion: withai/v1\nkind: DecisionRuntime\n",
+            "tests/cases.jsonl": '{"id":"case-1","input":{"amount":28},"labels":{"approve_refund":"approve"}}\n',
+          },
+        },
+      },
+      "GET /v1/runtimes/withai/payment-refund/skill.md": {
+        body: skillText,
+        headers: { "content-type": "text/markdown; charset=utf-8" },
+      },
+    });
+    const dir = mkdtempSync(join(tmpdir(), "askwithai-clone-"));
+    try {
+      const cloned = await cli(fetchImpl, "clone", "withai/payment-refund", "--dir", dir);
+      expect(cloned.code, cloned.out).toBe(0);
+      expect(calls.map((c) => c.path).sort()).toEqual([
+        "/v1/runtimes/withai/payment-refund/package",
+        "/v1/runtimes/withai/payment-refund/skill.md",
+      ]);
+      expect(cloned.out).toContain("Cloned withai/payment-refund (2 files in askwithai)");
+      expect(cloned.out).toContain(".agents/skills/payment-refund/SKILL.md");
+      expect(cloned.out).toContain(".agents/skills/payment-refund/mcp.json");
+
+      expect(readFileSync(join(dir, "askwithai", "runtime.yaml"), "utf8")).toContain("apiVersion: withai/v1");
+      expect(readFileSync(join(dir, "askwithai", "tests", "cases.jsonl"), "utf8")).toContain('"approve_refund":"approve"');
+      expect(readFileSync(join(dir, ".agents", "skills", "payment-refund", "SKILL.md"), "utf8")).toContain("name: payment-refund");
+      const mcpJson = JSON.parse(readFileSync(join(dir, ".agents", "skills", "payment-refund", "mcp.json"), "utf8"));
+      expect(mcpJson).toEqual({
+        mcpServers: {
+          "askwithai-payment-refund": {
+            type: "http",
+            url: "https://x.test/api/mcp/withai/payment-refund",
+            headers: {
+              Authorization: "Bearer ${ASKWITHAI_API_KEY}",
+            },
+          },
+        },
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("reviews, learning and templates", () => {
