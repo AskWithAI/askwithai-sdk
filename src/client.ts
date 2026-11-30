@@ -332,7 +332,11 @@ export class AskWithAI {
     const signal = opts.signal && timeoutSignal && typeof AbortSignal.any === "function" ? AbortSignal.any([opts.signal, timeoutSignal]) : (opts.signal ?? timeoutSignal);
     const res = await this.fetchImpl(url.toString(), {
       method,
-      headers: { authorization: `Bearer ${this.apiKey}`, ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers },
+      headers: {
+        ...(this.apiKey !== "public" ? { authorization: `Bearer ${this.apiKey}` } : {}),
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        ...headers,
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
       ...(signal ? { signal } : {}),
     });
