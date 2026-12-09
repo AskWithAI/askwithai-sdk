@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { readdirSync, readFileSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { AskWithAI, AskWithAIError, type Decision, type ExpertReviewKind, type Scorecard, type ServingMode } from "./client";
+import { discoverPacks, type PackCommand } from "./pack";
 
 /*
  * `askwithai`: call the full Decision API from a terminal or a script.
@@ -18,7 +20,9 @@ import { AskWithAI, AskWithAIError, type Decision, type ExpertReviewKind, type S
 const USAGE = `askwithai: call AskWithAI Decision Runtimes from a terminal or a script.
 
 Packages
-  askwithai clone owner/slug [--out dir] [--dir .]            clone a runtime package into ./askwithai/ and install its skill and MCP config
+  askwithai packs list [--dir .] [--json]                     list installed AskWithAI Packages (packs)
+  askwithai <namespace> <cmd> [...]                           run a command from an installed AskWithAI Package
+  askwithai clone owner/slug [--out dir] [--dir .]            clone a runtime bundle into ./askwithai/ and install its skill and MCP config
   askwithai push  [dir] --runtime owner/slug [--note "why"]   save the package in dir (default ./askwithai) as a new version
   askwithai check [dir] --runtime owner/slug                  run the release gates on the package without saving it
   askwithai package owner/slug [--version 3] [--out dir]      export a version as a decision package (the reverse of push)
@@ -249,6 +253,68 @@ export async function run(argv: string[], env: Record<string, string | undefined
     }
     return 0;
   }
+  const cwd = resolve(flags.dir ?? ".");
+  if (command === "packs") {
+    if (sub !== "list") {
+      out("Use askwithai packs list [--dir .] [--json].");
+      return 2;
+    }
+    const packs = discoverPacks(cwd);
+    if (flags.json) {
+      out(JSON.stringify({ data: packs }, null, 2));
+    } else if (packs.length === 0) {
+      out("No AskWithAI Packages found (install @askwithai/pack-* or list packs in .askwithai/packages.json).");
+    } else {
+      for (const p of packs) {
+        const parts = [
+          p.manifest.runtimes?.length ? `${p.manifest.runtimes.length} runtime(s)` : null,
+          p.manifest.commands?.length ? `${p.manifest.commands.length} command module(s)` : null,
+          p.manifest.hooks?.length ? `${p.manifest.hooks.length} hook(s)` : null,
+          p.manifest.skills?.length ? `${p.manifest.skills.length} skill(s)` : null,
+        ].filter(Boolean).join(", ");
+        out(`${p.manifest.namespace}  ${p.name}@${p.version}${parts ? `  (${parts})` : ""}`);
+      }
+    }
+    return 0;
+  }
+
+  const BUILTIN_COMMANDS = new Set([
+    "push", "check", "package", "clone", "skill", "replay", "mode", "decide", "status",
+    "input", "resume", "outcome", "erase", "runtimes", "decisions", "stats", "versions",
+    "reviews", "learned", "benchmarks", "templates", "models", "privacy", "call",
+  ]);
+  if (!BUILTIN_COMMANDS.has(command)) {
+    const packs = discoverPacks(cwd);
+    const pack = packs.find((p) => p.manifest.namespace === command);
+    if (pack) {
+      const modules = pack.manifest.commands ?? [];
+      const commands: PackCommand[] = [];
+      for (const rel of modules) {
+        const modPath = resolve(pack.dir, rel);
+        const mod = (await import(pathToFileURL(modPath).href)) as { default?: PackCommand[] | { commands?: PackCommand[] }; commands?: PackCommand[] };
+        const list = Array.isArray(mod.commands)
+          ? mod.commands
+          : Array.isArray(mod.default)
+            ? mod.default
+            : Array.isArray(mod.default?.commands)
+              ? mod.default.commands
+              : [];
+        commands.push(...list);
+      }
+      if (!sub || sub === "--help" || sub === "-h") {
+        out(`${pack.name}@${pack.version} (${pack.manifest.namespace})`);
+        for (const c of commands) out(`  askwithai ${pack.manifest.namespace} ${c.name}  ${c.description}`);
+        return 0;
+      }
+      const match = commands.find((c) => c.name === sub);
+      if (!match) {
+        out(`Unknown ${pack.manifest.namespace} command "${sub}". Available: ${commands.map((c) => c.name).join(", ") || "(none)"}`);
+        return 2;
+      }
+      return await match.run({ argv: rest, flags, cwd, env, out, json: Boolean(flags.json) });
+    }
+  }
+
   const apiKey = env.ASKWITHAI_API_KEY?.trim();
   if (!apiKey && command !== "clone" && command !== "skill") {
     out("Set ASKWITHAI_API_KEY to an AskWithAI API key (wai_...).");
