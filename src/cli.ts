@@ -155,7 +155,7 @@ function writeSkillFiles(rootDir: string, owner: string, slug: string, baseUrl: 
   return { skillPath: relSkill, mcpPath: relMcp, mcpServer, mcpUrl };
 }
 
-const BOOLEAN_FLAGS = new Set(["json", "escalate", "disagree", "fresh", "help", "local", "last", "force"]);
+const BOOLEAN_FLAGS = new Set(["json", "escalate", "disagree", "fresh", "help", "local", "force"]);
 
 export function parseArgs(argv: string[]): { positional: string[]; flags: Record<string, string> } {
   const positional: string[] = [];

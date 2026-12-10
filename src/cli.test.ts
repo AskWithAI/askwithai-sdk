@@ -489,6 +489,22 @@ describe("CLI security and argument parsing", () => {
     expect(b.flags.escalate).toBe("true");
     expect(b.flags.input).toBe('{"url":"https://x.test?a=1&b=2"}');
     expect(b.flags["callback-url"]).toBe("https://hook.test/cb?token=abc=def");
+
+    // `--last` is not a global boolean flag so commands like `askwithai judge --last 50` receive its value,
+    // while `askwithai hook outcome --last --label block` and `--label block --last` still parse `--last` as "true".
+    const lastWithValue = parseArgs(["judge", "acme/refund", "--last", "50"]);
+    expect(lastWithValue.flags.last).toBe("50");
+    expect(lastWithValue.positional).toEqual(["judge", "acme/refund"]);
+
+    const lastBeforeFlag = parseArgs(["hook", "outcome", "--last", "--label", "block"]);
+    expect(lastBeforeFlag.flags.last).toBe("true");
+    expect(lastBeforeFlag.flags.label).toBe("block");
+    expect(lastBeforeFlag.positional).toEqual(["hook", "outcome"]);
+
+    const lastAtEnd = parseArgs(["hook", "outcome", "--label", "block", "--last"]);
+    expect(lastAtEnd.flags.last).toBe("true");
+    expect(lastAtEnd.flags.label).toBe("block");
+    expect(lastAtEnd.positional).toEqual(["hook", "outcome"]);
   });
 
   it("call preserves '=' inside --header values and rejects off-origin paths", async () => {

@@ -47,8 +47,8 @@ const READ_ONLY_TOOLS = new Set([
 
 const SHELL_TOOLS = new Set(["Bash", "Shell", "run_terminal_cmd"]);
 
-// Reject any shell metacharacter, redirection, subshell, escape, or newline.
-const UNSAFE_SHELL_CHARS_RE = /[\r\n|;&><`$()\\]/;
+// Reject any shell metacharacter, redirection, subshell, quote, escape, or newline.
+const UNSAFE_SHELL_CHARS_RE = /[\r\n|;&><`$()\\"']/;
 
 // Reject flags that can write files or invoke external diff/textconv programs.
 const UNSAFE_GIT_FLAGS_RE =
@@ -176,6 +176,21 @@ function extractEditContent(toolInput?: Record<string, unknown>): string | undef
   for (const key of ["content", "new_string", "newString", "text", "patch"]) {
     const val = toolInput[key];
     if (typeof val === "string" && val.length > 0) return val;
+  }
+  if (Array.isArray(toolInput.edits)) {
+    const parts: string[] = [];
+    for (const item of toolInput.edits) {
+      if (!item || typeof item !== "object") continue;
+      const edit = item as Record<string, unknown>;
+      for (const key of ["new_string", "newString", "content", "text", "patch"]) {
+        const val = edit[key];
+        if (typeof val === "string" && val.length > 0) {
+          parts.push(val);
+          break;
+        }
+      }
+    }
+    if (parts.length > 0) return parts.join("\n");
   }
   return undefined;
 }
@@ -425,12 +440,20 @@ function defaultStateDir(stateDir?: string): string {
 }
 
 function assertNotSymlink(target: string): void {
-  if (existsSync(target) && lstatSync(target).isSymbolicLink()) {
+  let st;
+  try {
+    st = lstatSync(target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw err;
+  }
+  if (st.isSymbolicLink()) {
     throw new Error(`Refusing to read or write symlinked state path: ${target}`);
   }
 }
 
 function ensurePrivateDir(dir: string): void {
+  assertNotSymlink(dir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   assertNotSymlink(dir);
   try {
@@ -472,9 +495,9 @@ function lastDecisionPath(cwd: string, stateDir?: string): string {
 }
 
 function sweepExpiredPendingFiles(stateDir: string, now: number): void {
-  if (!existsSync(stateDir)) return;
   try {
     assertNotSymlink(stateDir);
+    if (!existsSync(stateDir)) return;
     for (const name of readdirSync(stateDir)) {
       if (!name.endsWith(".json")) continue;
       const full = join(stateDir, name);
@@ -518,9 +541,10 @@ function recordLastDecision(
 }
 
 function readPendingRecordAt(path: string, now: number): PendingDecisionRecord | null {
-  if (!existsSync(path)) return null;
   try {
+    assertNotSymlink(dirname(path));
     assertNotSymlink(path);
+    if (!existsSync(path)) return null;
     const rec = JSON.parse(readFileSync(path, "utf8")) as PendingDecisionRecord;
     if (!rec || typeof rec.decisionId !== "string") return null;
     if (now - (rec.createdAt ?? 0) >= PENDING_TTL_MS) {
@@ -554,9 +578,10 @@ function readPendingDecision(
 }
 
 function deleteFileSafely(path: string): void {
-  if (!existsSync(path)) return;
   try {
+    assertNotSymlink(dirname(path));
     assertNotSymlink(path);
+    if (!existsSync(path)) return;
     unlinkSync(path);
   } catch {
     // Ignore already-deleted races.

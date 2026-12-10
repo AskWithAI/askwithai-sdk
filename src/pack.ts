@@ -291,13 +291,21 @@ export function defaultHookConfigPath(agent: AgentKind, cwd = process.cwd(), opt
 }
 
 function assertNotSymlinkPath(target: string): void {
-  if (existsSync(target) && lstatSync(target).isSymbolicLink()) {
+  let st;
+  try {
+    st = lstatSync(target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw err;
+  }
+  if (st.isSymbolicLink()) {
     throw new Error(`Refusing to read or write symlinked hook config path: ${target}`);
   }
 }
 
 function writeJsonAtomically(configPath: string, data: HookConfigFile): void {
   const dir = dirname(configPath);
+  assertNotSymlinkPath(dir);
   mkdirSync(dir, { recursive: true });
   assertNotSymlinkPath(dir);
   assertNotSymlinkPath(configPath);
@@ -400,6 +408,7 @@ export function mergeAgentHooks(
 ): { configPath: string; installed: number } {
   const validAgent = validateAgentKind(agent);
   const configPath = opts?.configPath ?? defaultHookConfigPath(validAgent, opts?.cwd, { local: opts?.local });
+  assertNotSymlinkPath(dirname(configPath));
   assertNotSymlinkPath(configPath);
   const existing: HookConfigFile = existsSync(configPath)
     ? (JSON.parse(readFileSync(configPath, "utf8")) as HookConfigFile)
@@ -418,8 +427,9 @@ export function removeAgentHooks(
 ): { configPath: string; removed: number } {
   const validAgent = validateAgentKind(agent);
   const configPath = opts?.configPath ?? defaultHookConfigPath(validAgent, opts?.cwd, { local: opts?.local });
-  if (!existsSync(configPath)) return { configPath, removed: 0 };
+  assertNotSymlinkPath(dirname(configPath));
   assertNotSymlinkPath(configPath);
+  if (!existsSync(configPath)) return { configPath, removed: 0 };
   const existing = JSON.parse(readFileSync(configPath, "utf8")) as HookConfigFile;
   const { config, removed } = removeHookConfigObject(existing, ids);
   if (removed > 0) {
@@ -435,8 +445,9 @@ export function listManagedAgentHooks(
 ): Array<{ id: string; event: string; matcher?: string; command: string }> {
   const validAgent = validateAgentKind(agent);
   const configPath = opts?.configPath ?? defaultHookConfigPath(validAgent, opts?.cwd, { local: opts?.local });
-  if (!existsSync(configPath)) return [];
+  assertNotSymlinkPath(dirname(configPath));
   assertNotSymlinkPath(configPath);
+  if (!existsSync(configPath)) return [];
   const existing = JSON.parse(readFileSync(configPath, "utf8")) as HookConfigFile;
   const out: Array<{ id: string; event: string; matcher?: string; command: string }> = [];
   for (const [event, entries] of Object.entries(existing.hooks ?? {})) {
