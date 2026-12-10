@@ -3,7 +3,8 @@ import { readdirSync, readFileSync, mkdirSync, statSync, writeFileSync } from "n
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { AskWithAI, AskWithAIError, type Decision, type ExpertReviewKind, type Scorecard, type ServingMode } from "./client";
-import { discoverPacks, type PackCommand } from "./pack";
+import { runBuiltinHookCommand } from "./guardrails";
+import { discoverPacks, type DiscoveredPack, type PackCommand } from "./pack";
 
 /*
  * `askwithai`: call the full Decision API from a terminal or a script.
@@ -27,6 +28,12 @@ Packages
   askwithai check [dir] --runtime owner/slug                  run the release gates on the package without saving it
   askwithai package owner/slug [--version 3] [--out dir]      export a version as a decision package (the reverse of push)
   askwithai skill add owner/slug [--dir .]                    install the runtime's SKILL.md and typed Code Mode MCP entry into .agents/skills/<slug>/
+
+Agent Hooks
+  askwithai hook install owner/slug [--agent claude-code|cursor|codex|all] [--local] [--dir .] [--json]
+  askwithai hook status  [--agent claude-code|cursor|codex|all] [--local] [--dir .] [--json]
+  askwithai hook remove  [--agent claude-code|cursor|codex|all] [--local] [--dir .] [--json]
+  askwithai hook outcome [--last | --decision-id id] --label allow|needs_approval|block [--note x]
 
 Decisions
   askwithai decide owner/slug --input '{"...": ...}' [--version n] [--escalate] [--serving parity|shadow]
@@ -148,7 +155,7 @@ function writeSkillFiles(rootDir: string, owner: string, slug: string, baseUrl: 
   return { skillPath: relSkill, mcpPath: relMcp, mcpServer, mcpUrl };
 }
 
-const BOOLEAN_FLAGS = new Set(["json", "escalate", "disagree", "fresh", "help"]);
+const BOOLEAN_FLAGS = new Set(["json", "escalate", "disagree", "fresh", "help", "local", "last", "force"]);
 
 export function parseArgs(argv: string[]): { positional: string[]; flags: Record<string, string> } {
   const positional: string[] = [];
@@ -227,8 +234,39 @@ function formatScorecard(s: Scorecard): string[] {
 /** A bad command, a bad flag, or a bad argument. Exits 2, like a missing API key. */
 class CliUsageError extends Error {}
 
-/** Run one command. Returns the exit code; output goes to `out`. */
-export async function run(argv: string[], env: Record<string, string | undefined> = process.env, out: (line: string) => void = console.log, fetchImpl?: typeof fetch): Promise<number> {
+async function loadPackCommands(pack: DiscoveredPack): Promise<PackCommand[]> {
+  const modules = pack.manifest.commands ?? [];
+  const commands: PackCommand[] = [];
+  const packRoot = resolve(pack.dir);
+  for (const rel of modules) {
+    const modPath = resolve(packRoot, rel);
+    if (!modPath.startsWith(packRoot + sep)) {
+      throw new Error(`Refusing to load pack command module outside "${packRoot}": "${rel}".`);
+    }
+    const mod = (await import(pathToFileURL(modPath).href)) as {
+      default?: PackCommand[] | { commands?: PackCommand[] };
+      commands?: PackCommand[];
+    };
+    const list = Array.isArray(mod.commands)
+      ? mod.commands
+      : Array.isArray(mod.default)
+        ? mod.default
+        : Array.isArray(mod.default?.commands)
+          ? mod.default.commands
+          : [];
+    commands.push(...list);
+  }
+  return commands;
+}
+
+/** Run one command. Returns the exit code; output goes to `out`, errors to `err`. */
+export async function run(
+  argv: string[],
+  env: Record<string, string | undefined> = process.env,
+  out: (line: string) => void = console.log,
+  fetchImpl?: typeof fetch,
+  err: (line: string) => void = console.error,
+): Promise<number> {
   const { positional, flags } = parseArgs(argv);
   const [command, sub, ...rest] = positional;
   if (!command || command === "help" || flags.help) {
@@ -278,8 +316,50 @@ export async function run(argv: string[], env: Record<string, string | undefined
     return 0;
   }
 
+  if (command === "hook") {
+    try {
+      // Only management subcommands (`install`, `remove`, `status`) may delegate, and ONLY to the
+      // installed `@askwithai/pack-agent-guardrails` package in `node_modules` — NEVER to repo-local
+      // `.askwithai/packages.json` paths and NEVER for `check`/`outcome` — so running `askwithai hook`
+      // inside an untrusted clone cannot execute repo-controlled JavaScript.
+      if (sub === "install" || sub === "remove" || sub === "status") {
+        const packs = discoverPacks(cwd);
+        const guardrailsPack = packs.find(
+          (p) =>
+            p.source === "node_modules" &&
+            p.name === "@askwithai/pack-agent-guardrails" &&
+            p.manifest.namespace === "guardrails",
+        );
+        if (guardrailsPack) {
+          const packCommands = await loadPackCommands(guardrailsPack);
+          const hookCmd = packCommands.find((c) => c.name === "hook");
+          if (hookCmd) {
+            return await hookCmd.run({
+              argv: [sub, ...rest],
+              flags,
+              cwd,
+              env,
+              out,
+              err,
+              json: Boolean(flags.json),
+            });
+          }
+        }
+      }
+      return await runBuiltinHookCommand(
+        sub,
+        rest,
+        { argv: rest, flags, cwd, env, out, err, json: Boolean(flags.json) },
+        { fetch: fetchImpl },
+      );
+    } catch (e) {
+      err(e instanceof AskWithAIError ? `AskWithAI answered ${e.status} (${e.code}): ${e.message}` : `Error: ${(e as Error).message}`);
+      return sub === "check" ? 2 : 1;
+    }
+  }
+
   const BUILTIN_COMMANDS = new Set([
-    "push", "check", "package", "clone", "skill", "replay", "mode", "decide", "status",
+    "push", "check", "package", "clone", "skill", "hook", "replay", "mode", "decide", "status",
     "input", "resume", "outcome", "erase", "runtimes", "decisions", "stats", "versions",
     "reviews", "learned", "benchmarks", "templates", "models", "privacy", "call",
   ]);
@@ -287,20 +367,7 @@ export async function run(argv: string[], env: Record<string, string | undefined
     const packs = discoverPacks(cwd);
     const pack = packs.find((p) => p.manifest.namespace === command);
     if (pack) {
-      const modules = pack.manifest.commands ?? [];
-      const commands: PackCommand[] = [];
-      for (const rel of modules) {
-        const modPath = resolve(pack.dir, rel);
-        const mod = (await import(pathToFileURL(modPath).href)) as { default?: PackCommand[] | { commands?: PackCommand[] }; commands?: PackCommand[] };
-        const list = Array.isArray(mod.commands)
-          ? mod.commands
-          : Array.isArray(mod.default)
-            ? mod.default
-            : Array.isArray(mod.default?.commands)
-              ? mod.default.commands
-              : [];
-        commands.push(...list);
-      }
+      const commands = await loadPackCommands(pack);
       if (!sub || sub === "--help" || sub === "-h") {
         out(`${pack.name}@${pack.version} (${pack.manifest.namespace})`);
         for (const c of commands) out(`  askwithai ${pack.manifest.namespace} ${c.name}  ${c.description}`);
@@ -311,7 +378,7 @@ export async function run(argv: string[], env: Record<string, string | undefined
         out(`Unknown ${pack.manifest.namespace} command "${sub}". Available: ${commands.map((c) => c.name).join(", ") || "(none)"}`);
         return 2;
       }
-      return await match.run({ argv: rest, flags, cwd, env, out, json: Boolean(flags.json) });
+      return await match.run({ argv: rest, flags, cwd, env, out, err, json: Boolean(flags.json) });
     }
   }
 
