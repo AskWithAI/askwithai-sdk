@@ -47,3 +47,11 @@ List discovered packs in a repository and invoke pack commands:
 askwithai packs list --json
 askwithai <namespace> <command> --json
 ```
+
+Wire a Decision Runtime into coding-agent guardrail hooks (Claude Code, Cursor, or Codex) with automatic override-to-outcome learning:
+
+```bash
+askwithai hook install acme/agent-action-safety --agent claude-code
+askwithai hook status --agent all --json
+askwithai hook outcome --last --label block --note "Should not touch production"
+```

@@ -61,7 +61,11 @@ describe("@askwithai/sdk/pack", () => {
 
     expect(reinstalled.permissions).toEqual({ allow: ["Read"] });
     expect(reinstalled.hooks?.PreToolUse).toHaveLength(3);
-    expect(reinstalled.hooks?.PreToolUse?.map((e) => e.hooks[0]?.command)).toEqual([
+    expect(
+      reinstalled.hooks?.PreToolUse?.map((e) =>
+        "hooks" in e && Array.isArray(e.hooks) ? e.hooks[0]?.command : e.command,
+      ),
+    ).toEqual([
       "echo user-custom",
       "pullup preflight",
       "askwithai-guardrails check --v2",
