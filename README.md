@@ -32,3 +32,18 @@ Full documentation — the client's methods, typed decisions with `createDecisio
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+## AskWithAI Packages (`@askwithai/sdk/pack`)
+
+Build domain packs (bundles of starter runtime bundles, agent skills, CLI commands, coding-agent hooks, and outcome connectors) using `@askwithai/sdk/pack`:
+
+```ts
+import { defineCommand, definePack, mergeAgentHooks } from "@askwithai/sdk/pack";
+```
+
+List discovered packs in a repository and invoke pack commands:
+
+```bash
+askwithai packs list --json
+askwithai <namespace> <command> --json
+```

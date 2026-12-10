@@ -1,6 +1,6 @@
 {
   "name": "@askwithai/sdk",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Call AskWithAI Decision Runtimes: typed decisions, a faux server for tests, and the askwithai command.",
   "license": "MIT",
   "type": "module",
@@ -24,6 +24,10 @@
     "./cli": {
       "types": "./dist/cli.d.ts",
       "import": "./dist/cli.js"
+    },
+    "./pack": {
+      "types": "./dist/pack.d.ts",
+      "import": "./dist/pack.js"
     }
   },
   "bin": {
