@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { AskWithAI, AskWithAIError, type Decision, type ExpertReviewKind, type Scorecard, type ServingMode } from "./client";
+import { AskWithAI, AskWithAIError, type Decision, type ExpertReviewKind, type JudgeRequest, type Scorecard, type ServingMode } from "./client";
 import { runBuiltinHookCommand } from "./guardrails";
 import { discoverPacks, type DiscoveredPack, type PackCommand } from "./pack";
 
@@ -59,6 +59,10 @@ Versions and replay
   askwithai versions promote owner/slug <v> [--override-reason x]
   askwithai replay --runtime owner/slug --version 3 [--against live|2] [--since 24h] [--limit 50] [--cap 1] [--trials 3]
   askwithai compare owner/slug --fast <models> --escalate <models> [--test-set id] [--cap 5] [--fresh] [--json]
+
+Judges
+  askwithai judge owner/slug --last 50|--next 50|--decisions id,id|--test-set id [--judge name] [--cap 1] [--yes] [--json]
+                                                               shows the estimate; --yes starts the run and waits for it
 
 Reviews
   askwithai review list <owner/runtime> [--kind ruling|fact|rules_disagree|spot_check|traffic_changed|improvement_ready]
@@ -155,7 +159,7 @@ function writeSkillFiles(rootDir: string, owner: string, slug: string, baseUrl: 
   return { skillPath: relSkill, mcpPath: relMcp, mcpServer, mcpUrl };
 }
 
-const BOOLEAN_FLAGS = new Set(["json", "escalate", "disagree", "fresh", "help", "local", "force"]);
+const BOOLEAN_FLAGS = new Set(["json", "escalate", "disagree", "fresh", "help", "local", "force", "yes"]);
 
 export function parseArgs(argv: string[]): { positional: string[]; flags: Record<string, string> } {
   const positional: string[] = [];
@@ -361,7 +365,7 @@ export async function run(
   const BUILTIN_COMMANDS = new Set([
     "push", "check", "package", "clone", "skill", "hook", "replay", "mode", "decide", "status",
     "input", "resume", "outcome", "erase", "runtimes", "decisions", "stats", "versions",
-    "reviews", "learned", "benchmarks", "templates", "models", "privacy", "call",
+    "reviews", "learned", "benchmarks", "templates", "models", "privacy", "call", "judge",
   ]);
   if (!BUILTIN_COMMANDS.has(command)) {
     const packs = discoverPacks(cwd);
@@ -718,6 +722,45 @@ export async function run(
           return lines;
         });
         return cmp.status === "failed" ? 1 : 0;
+      }
+      case "judge": {
+        const runtime = requireRuntime(sub);
+        const target: JudgeRequest = {
+          ...(flags.last ? { last: Number(flags.last) } : {}),
+          ...(flags.next ? { next: Number(flags.next) } : {}),
+          ...(flags.decisions ? { decisionIds: flags.decisions.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
+          ...(flags["test-set"] ? { testSetId: flags["test-set"] } : {}),
+        };
+        if (Object.keys(target).length !== 1) throw new CliUsageError("Give exactly one of --last N, --next N, --decisions id,id or --test-set id.");
+        const opts: JudgeRequest = { ...target, judge: flags.judge, capUsd: flags.cap ? Number(flags.cap) : undefined };
+        const planOnly = await client.judge(runtime, { ...opts, dryRun: true });
+        const p = planOnly.plan;
+        const planLine = `Judge ${p.judge} (${p.model}) on ${p.items} answer${p.items === 1 ? "" : "s"} · estimate ${usd(p.estimateUsd)} · cap ${usd(p.capUsd)}${p.overCap ? " (stops at the cap)" : ""}`;
+        const skippedLine = p.skippedNoInput ? `${p.skippedNoInput} past decision${p.skippedNoInput === 1 ? "" : "s"} did not store their input and cannot be judged; use --next to judge new ones.` : null;
+        if (flags.yes !== "true") {
+          show(planOnly, () => [planLine, ...(skippedLine ? [skippedLine] : []), "Run again with --yes to start."]);
+          return 0;
+        }
+        const started = await client.judge(runtime, opts);
+        let r = started.run!;
+        const deadline = Date.now() + 120_000;
+        while (r.status === "running" && Date.now() < deadline) {
+          await new Promise((res) => setTimeout(res, 1000));
+          r = await client.getJudgeRun(runtime, r.id);
+        }
+        show(r, () => {
+          const lines = [planLine, ...(skippedLine ? [skippedLine] : [])];
+          if (r.status === "collecting") {
+            lines.push(`Run ${r.id} is waiting for the next ${r.requested} decisions. Check it with askwithai call GET /v1/runtimes/${runtime}/judge-runs/${r.id}.`);
+            return lines;
+          }
+          lines.push(`Run ${r.id} (${r.status}) · judged ${r.judged} · skipped ${r.skipped} · spent ${usd(r.spentUsd)}`);
+          lines.push(`Agree ${r.verdicts.agree} · disagree ${r.verdicts.disagree} · unsure ${r.verdicts.unsure}`);
+          for (const d of r.disagreements.slice(0, 20)) lines.push(`  ${d.decisionId ?? d.testCaseId}  ${d.question}: ${d.answer} → judge ${d.judge ?? "?"}${d.reason ? `  ${d.reason}` : ""}`);
+          if (r.verdicts.disagree) lines.push("Disagreements are leads, not labels: settle them in Expert Review (askwithai review list).");
+          return lines;
+        });
+        return r.status === "failed" ? 1 : 0;
       }
       case "learn": {
         const runtime = requireRuntime(sub);

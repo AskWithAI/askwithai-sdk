@@ -174,6 +174,42 @@ export class AskWithAIError extends Error {
   }
 }
 
+/** What to judge: exactly one of last, next, decisionIds or testSetId. */
+export interface JudgeRequest {
+  judge?: string;
+  last?: number;
+  next?: number;
+  decisionIds?: string[];
+  testSetId?: string;
+  /** Stop once this much is spent, in US dollars (default 1). */
+  capUsd?: number;
+  dryRun?: boolean;
+}
+
+export interface JudgePlan {
+  judge: string;
+  model: string;
+  items: number;
+  /** Past decisions that cannot be judged because their input was not stored. */
+  skippedNoInput: number;
+  estimateUsd: number;
+  capUsd: number;
+  overCap: boolean;
+}
+
+export interface JudgeRun {
+  id: string;
+  judge: string;
+  status: "collecting" | "running" | "done" | "failed" | "capped" | string;
+  requested: number;
+  judged: number;
+  skipped: number;
+  capUsd: number;
+  spentUsd: number;
+  verdicts: { agree: number; disagree: number; unsure: number };
+  disagreements: Array<{ judgmentId: string; decisionId: string | null; testCaseId: string | null; question: string; answer: string; judge: string | null; reason: string | null }>;
+}
+
 export interface AskWithAIOptions {
   apiKey: string;
   /** Default https://api.askwith.ai; locally http://localhost:3700. */
@@ -542,6 +578,20 @@ export class AskWithAI {
   /** Read one model comparison run and its scored report. */
   getComparison(runtime: string, id: string): Promise<ModelComparison> {
     return this.request("GET", `/v1/runtimes/${runtimePath(runtime)}/comparisons/${encodeURIComponent(id)}`);
+  }
+
+  /**
+   * Ask a judge (a strong reasoning model) to grade decisions now and say why. Give exactly one
+   * target: `last`, `next`, `decisionIds` or `testSetId`. With `dryRun` it returns the plan and
+   * estimate and spends nothing. Verdicts are leads for a person, never labels.
+   */
+  judge(runtime: string, opts: JudgeRequest): Promise<{ plan: JudgePlan; run: JudgeRun | null }> {
+    return this.request("POST", `/v1/runtimes/${runtimePath(runtime)}/judge`, opts);
+  }
+
+  /** Read an "Ask a judge" run: progress, spend, verdict counts and up to 50 disagreements. */
+  getJudgeRun(runtime: string, id: string): Promise<JudgeRun> {
+    return this.request("GET", `/v1/runtimes/${runtimePath(runtime)}/judge-runs/${encodeURIComponent(id)}`);
   }
 
   /** Every immutable version of a runtime, newest first. */
