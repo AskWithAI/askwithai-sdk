@@ -431,6 +431,45 @@ describe("the escape hatch: endpoints and call", () => {
     expect(cmpRes.out).toMatch(/Jev v1 \+ Claude Haiku 5\.5/);
   });
 
+  it("judge shows the estimate first and spends nothing without --yes", async () => {
+    const plan = { judge: "correct-answer", model: "reasoning", items: 40, skippedNoInput: 10, estimateUsd: 0.4, capUsd: 1, overCap: false };
+    const { fetchImpl, calls } = mockFetch({ "POST /v1/runtimes/acme/refund/judge": { body: { plan, run: null } } });
+    const r = await cli(fetchImpl, "judge", "acme/refund", "--last", "50");
+    expect(r.code, r.out).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.body).toMatchObject({ last: 50, dryRun: true });
+    expect(r.out).toMatch(/Judge correct-answer \(reasoning\) on 40 answers · estimate \$0\.4000/);
+    expect(r.out).toMatch(/10 past decisions did not store their input/);
+    expect(r.out).toMatch(/--yes/);
+  });
+
+  it("judge --yes starts the run, waits for it and lists disagreements", async () => {
+    const plan = { judge: "correct-answer", model: "reasoning", items: 2, skippedNoInput: 0, estimateUsd: 0.02, capUsd: 1, overCap: false };
+    const done = { id: "jrun_1", judge: "correct-answer", status: "done", requested: 2, judged: 2, skipped: 0, capUsd: 1, spentUsd: 0.02, verdicts: { agree: 1, disagree: 1, unsure: 0 }, disagreements: [{ judgmentId: "jdg_1", decisionId: "dec_9", testCaseId: null, question: "fraud", answer: "approve", judge: "block", reason: null }] };
+    const responses: Record<string, MockResponse> = { "POST /v1/runtimes/acme/refund/judge": { body: { plan, run: null } }, "GET /v1/runtimes/acme/refund/judge-runs/jrun_1": { body: done } };
+    const { fetchImpl, calls } = mockFetch(responses);
+    // The second POST (the real start) answers with a running run.
+    let posts = 0;
+    const wrapped = (async (input: string | URL | Request, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (req.method === "POST" && ++posts === 2) responses["POST /v1/runtimes/acme/refund/judge"] = { status: 201, body: { plan, run: { ...done, status: "running", judged: 0 } } };
+      return fetchImpl(req);
+    }) as typeof fetch;
+    const r = await cli(wrapped, "judge", "acme/refund", "--decisions", "dec_8,dec_9", "--cap", "2", "--yes");
+    expect(r.code, r.out).toBe(0);
+    expect(calls[1]!.body).toMatchObject({ decisionIds: ["dec_8", "dec_9"], capUsd: 2 });
+    expect(calls[1]!.body).not.toHaveProperty("dryRun");
+    expect(r.out).toMatch(/Agree 1 · disagree 1 · unsure 0/);
+    expect(r.out).toMatch(/dec_9\s+fraud: approve → judge block/);
+  });
+
+  it("judge needs exactly one target", async () => {
+    const { fetchImpl } = mockFetch({});
+    const r = await cli(fetchImpl, "judge", "acme/refund", "--last", "5", "--next", "5");
+    expect(r.code).not.toBe(0);
+    expect(r.out).toMatch(/exactly one of/);
+  });
+
   it("endpoints needs no API key", async () => {
     const { fetchImpl } = mockFetch({ "GET /api/v1/openapi.json": { body: { paths: {} } } });
     const lines: string[] = [];
